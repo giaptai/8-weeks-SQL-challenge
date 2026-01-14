@@ -73,7 +73,6 @@ CREATE VIEW vw_cleaned_runner_orders AS (
     FROM runner_orders
 );
 
-
 -- 1. How many pizzas were ordered?
 SELECT COUNT(*) FROM vw_cleaned_customer_orders;
 
@@ -229,3 +228,92 @@ GROUP BY dow;
 
 -- B. Runner and Customer Experience
 
+-- 1. How many runners signed up for each 1 week period? (i.e. week starts 2021-01-01)
+SELECT
+    FLOOR((registration_date - '2021-01-01'::DATE)/7) + 1 AS week_num,
+    COUNT(*) AS total_runners
+FROM runners
+GROUP BY week_num
+
+-- 2. What was the average time in minutes it took for each runner to arrive at the Pizza Runner HQ to pickup the order?
+SELECT
+	vw_ro.runner_id,
+    ROUND(AVG(EXTRACT(EPOCH FROM (vw_ro.pickup_time::TIMESTAMP - vw_co.order_time)) / 60)::NUMERIC, 2) AS avg_mins
+FROM vw_cleaned_runner_orders AS vw_ro
+INNER JOIN vw_cleaned_customer_orders AS vw_co
+	ON vw_ro.order_id = vw_co.order_id
+WHERE vw_ro.cancellation IS NULL
+GROUP BY vw_ro.runner_id
+
+-- 3. Is there any relationship between the number of pizzas and how long the order takes to prepare?
+WITH order_stats AS (
+    SELECT
+        COUNT(*) AS total_pizza,
+        ROUND(AVG(EXTRACT(EPOCH FROM (vw_ro.pickup_time::TIMESTAMP - vw_co.order_time)) / 60)::NUMERIC, 2) AS avg_mins
+    FROM vw_cleaned_runner_orders AS vw_ro
+    INNER JOIN vw_cleaned_customer_orders AS vw_co
+        ON vw_ro.order_id = vw_co.order_id
+    WHERE vw_ro.cancellation IS NULL
+    GROUP BY vw_co.order_id
+)
+
+SELECT
+    total_pizza,
+    ROUND(AVG(avg_mins), 2)
+FROM order_stats
+GROUP BY total_pizza;
+
+-- 4. What was the average distance travelled for each customer?
+SELECT
+    vw_co.customer_id,
+    ROUND(AVG(vw_ro.distance), 2) AS avg_distance
+FROM vw_cleaned_runner_orders AS vw_ro
+INNER JOIN vw_cleaned_customer_orders AS vw_co
+    ON vw_co.order_id = vw_ro.order_id
+WHERE vw_ro.cancellation IS NULL
+GROUP BY vw_co.customer_id;
+
+-- 5. What was the difference between the longest and shortest delivery times for all orders?
+SELECT
+    (MAX(duration) - MIN(duration)) AS diff
+FROM vw_cleaned_runner_orders
+WHERE cancellation IS NULL;
+
+-- 6. What was the average speed for each runner for each delivery and do you notice any trend for these values?
+
+-- speed of each delivery
+SELECT
+    vw_ro.order_id,
+    vw_ro.runner_id,
+    ROUND(vw_ro.distance / (vw_ro.duration::NUMERIC / 60), 2) AS avg_speed
+FROM vw_cleaned_runner_orders AS vw_ro
+WHERE cancellation IS NULL
+
+-- AVG runner speed (trend)
+SELECT
+    vw_ro.runner_id,
+    ROUND(AVG(vw_ro.distance / (vw_ro.duration::NUMERIC / 60)), 2) AS avg_speed
+FROM vw_cleaned_runner_orders AS vw_ro
+WHERE cancellation IS NULL
+GROUP BY runner_id;
+
+-- 7. What is the successful delivery percentage for each runner?
+
+-- sol 1 - use FILTER
+SELECT
+    runner_id,
+    ROUND(COUNT(*) FILTER (WHERE cancellation IS NULL) * 100.0 / COUNT(*), 2) AS succ_pct
+FROM vw_cleaned_runner_orders
+GROUP BY runner_id;
+
+-- sol 2 - Using sum
+SELECT
+    runner_id,
+    ROUND(SUM(CASE WHEN cancellation IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) AS succ_pct
+FROM vw_cleaned_runner_orders
+GROUP BY runner_id;
+
+-- C. Ingredient Optimisation
+
+
+    
