@@ -315,5 +315,273 @@ GROUP BY runner_id;
 
 -- C. Ingredient Optimisation
 
+-- 1. What are the standard ingredients for each pizza?
+WITH cte_ingredient_id AS (
+	SELECT
+  		pizza_id,
+  		UNNEST(STRING_TO_ARRAY(toppings, ', '))::INT AS topping_id
+  	FROM pizza_recipes
+)
 
-    
+SELECT
+	pn.pizza_id,
+	pn.pizza_name,
+    STRING_AGG(cte_iid.topping_id::TEXT, ', ' ORDER BY cte_iid.topping_id) AS topping_ids,
+    STRING_AGG(pt.topping_name::TEXT, ', ') AS topping_names
+FROM pizza_names AS pn
+LEFT JOIN cte_ingredient_id AS cte_iid
+	ON pn.pizza_id = cte_iid.pizza_id
+LEFT JOIN pizza_toppings AS pt
+	ON pt.topping_id = cte_iid.topping_id
+GROUP BY pn.pizza_id, pn.pizza_name;
+
+-- 2. What was the most commonly added extra?
+WITH cte_extras AS (
+  SELECT 
+  	UNNEST(STRING_TO_ARRAY(extras,  ', '))::INT AS tp_extras_id,
+  	COUNT(*) AS freq_extras
+  FROM vw_cleaned_customer_orders
+  WHERE extras IS NOT NULL
+  GROUP BY tp_extras_id
+)
+,cte_common_extra AS (
+  SELECT 
+	tp_extras_id,
+	freq_extras 
+  FROM cte_extras
+  WHERE freq_extras = (SELECT MAX(freq_extras) FROM cte_extras)
+)
+
+-- sol 1
+SELECT
+	cte_ce.tp_extras_id,
+    pt.topping_name
+FROM cte_common_extra AS cte_ce
+INNER JOIN pizza_toppings AS pt 
+	ON cte_ce.tp_extras_id = pt.topping_id;
+
+-- sol 2
+SELECT
+    cte_ex.tp_extras_id,
+    pt.topping_name
+FROM cte_extras AS cte_ex
+INNER JOIN pizza_toppings AS pt
+    ON cte_ex.tp_extras_id = pt.topping_id
+GROUP BY cte_ex.tp_extras_id, pt.topping_name
+ORDER BY COUNT(*) DESC LIMIT 1;
+
+-- 3. What was the most common exclusion?
+WITH cte_freq_exclusion AS (
+    SELECT
+        UNNEST(STRING_TO_ARRAY(exclusions, ', ')):: INT AS tp_exclu_id,
+        COUNT(*) AS freq
+    FROM vw_cleaned_customer_orders
+    WHERE exclusions IS NOT NULL
+    GROUP BY tp_exclu_id
+    ORDER BY freq DESC LIMIT 1
+)
+
+SELECT
+    cte_fe.tp_exclu_id,
+    pt.topping_name
+FROM cte_freq_exclusion AS cte_fe
+INNER JOIN pizza_toppings AS pt
+    ON cte_fe.tp_exclu_id = pt.topping_id;
+
+-- 4 .Generate an order item for each record in the customers_orders table in the format of one of the following:
+--      Meat Lovers
+--      Meat Lovers - Exclude Beef
+--      Meat Lovers - Extra Bacon
+--      Meat Lovers - Exclude Cheese, Bacon - Extra Mushroom, Peppers
+
+WITH cte_orders AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (ORDER BY order_id) AS row_num
+    FROM vw_cleaned_customer_orders
+    WHERE pizza_id = 1 
+) 
+, cte_exc AS (
+  SELECT
+  	  row_num,
+      order_id,
+      UNNEST(STRING_TO_ARRAY(exclusions, ', '))::INT AS topping_id
+  FROM cte_orders
+  WHERE exclusions IS NOT NULL
+)
+, cte_exc_name AS (
+    SELECT
+        cte_ex.order_id,
+        cte_ex.row_num,
+        ('Exclude ' || STRING_AGG(pt.topping_name, ', ')) AS topping_name
+    FROM cte_exc AS cte_ex
+    LEFT JOIN pizza_toppings AS pt
+        ON cte_ex.topping_id = pt.topping_id
+    GROUP BY cte_ex.row_num, cte_ex.order_id
+)
+, cte_ext AS (
+    SELECT
+        row_num,
+        order_id,
+    UNNEST(STRING_TO_ARRAY(extras, ', '))::INT AS topping_id
+    FROM cte_orders
+    WHERE extras IS NOT NULL
+)
+, cte_ext_name AS (
+    SELECT
+        cte_ext.order_id,
+        cte_ext.row_num,
+        ('Extra ' || STRING_AGG(pt.topping_name, ', ')) AS topping_name
+    FROM cte_ext
+    LEFT JOIN pizza_toppings AS pt
+        ON cte_ext.topping_id = pt.topping_id
+    GROUP BY cte_ext.row_num, cte_ext.order_id
+)
+
+SELECT
+	cte_or.order_id,
+    ('Meat Lovers ' || 
+    	CASE WHEN exclusions IS NULL THEN '' ELSE ' - ' || cte_excn.topping_name END ||
+        CASE WHEN extras IS NULL THEN '' ELSE ' - ' || cte_extn.topping_name END) AS order_items
+FROM cte_orders AS cte_or
+LEFT JOIN cte_exc_name AS cte_excn
+	ON cte_or.row_num  = cte_excn.row_num 
+LEFT JOIN cte_ext_name AS cte_extn
+	ON cte_or.row_num  = cte_extn.row_num
+ORDER BY cte_or.row_num;
+
+-- 5. Generate an alphabetically ordered comma separated ingredient list for each pizza order from the customer_orders table 
+-- and add a 2x in front of any relevant ingredients
+WITH cte_si AS (
+	SELECT
+  		pizza_id,
+  		UNNEST(STRING_TO_ARRAY(toppings, ', '))::INT AS topping_id
+  	FROM pizza_recipes
+)
+, cte_co AS (
+	SELECT
+  		ROW_NUMBER() OVER (ORDER BY order_id) AS row_num,
+  		*
+  	FROM vw_cleaned_customer_orders
+)
+, cte_exc AS (
+  SELECT
+  	  row_num,
+      order_id,
+      UNNEST(STRING_TO_ARRAY(exclusions, ', '))::INT AS topping_id
+  FROM cte_co
+  WHERE exclusions IS NOT NULL
+)
+, cte_ext AS (
+    SELECT
+        row_num,
+        order_id,
+    UNNEST(STRING_TO_ARRAY(extras, ', '))::INT AS topping_id
+    FROM cte_co
+    WHERE extras IS NOT NULL
+) 
+, cte_combined AS (
+  SELECT
+      co.row_num, co.order_id, si.topping_id, co.pizza_id
+  FROM cte_co co
+  INNER JOIN cte_si si
+      ON co.pizza_id = si.pizza_id
+  UNION ALL
+  SELECT
+      co.row_num, co.order_id, ext.topping_id, co.pizza_id
+  FROM cte_ext ext
+  INNER JOIN cte_co co
+  	ON co.row_num = ext.row_num
+)
+, cte_final AS (
+    SELECT 
+        c.row_num,
+        c.order_id,
+  		c.pizza_id,
+        c.topping_id,
+        pt.topping_name,
+        COUNT(*) AS freq
+    FROM cte_combined c
+    JOIN pizza_toppings pt ON c.topping_id = pt.topping_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM cte_exc e 
+        WHERE e.row_num = c.row_num AND e.topping_id = c.topping_id
+    )
+    GROUP BY c.row_num, c.order_id, c.pizza_id, c.topping_id, pt.topping_name
+)
+
+SELECT
+	cte_final.row_num,
+    cte_final.order_id,
+    pn.pizza_name|| ': ' || STRING_AGG(
+      CASE WHEN cte_final.freq > 1 THEN '2x' || cte_final.topping_name ELSE cte_final.topping_name END, ', ' ORDER BY cte_final.topping_name) AS topping_name
+FROM cte_final
+LEFT JOIN pizza_names pn 
+	ON cte_final.pizza_id = pn.pizza_id
+GROUP BY cte_final.row_num, cte_final.order_id, pn.pizza_name
+ORDER BY order_id;
+
+-- 6. What is the total quantity of each ingredient used in all delivered pizzas sorted by most frequent first?
+WITH cte_si AS (
+	SELECT
+  		pizza_id,
+  		UNNEST(STRING_TO_ARRAY(toppings, ', '))::INT AS topping_id
+  	FROM pizza_recipes
+)
+, cte_co AS (
+	SELECT
+      ROW_NUMBER() OVER (ORDER BY vw_co.order_id) AS row_num,
+      vw_co.order_id,
+      vw_co.pizza_id,
+      vw_co.exclusions,    
+      vw_co.extras
+    FROM vw_cleaned_runner_orders AS vw_ro
+    INNER JOIN vw_cleaned_customer_orders AS vw_co
+        ON vw_ro.order_id = vw_co.order_id
+    WHERE vw_ro.cancellation IS NULL
+)
+, cte_exc AS (
+  SELECT
+  	  row_num,
+      order_id,
+      UNNEST(STRING_TO_ARRAY(exclusions, ', '))::INT AS topping_id
+  FROM cte_co
+  WHERE exclusions IS NOT NULL
+)
+, cte_ext AS (
+  SELECT
+  	  row_num,
+      order_id,
+      UNNEST(STRING_TO_ARRAY(extras, ', '))::INT AS topping_id
+  FROM cte_co
+  WHERE extras IS NOT NULL
+)
+, cte_combined AS (
+  SELECT
+      co.row_num,
+      si.topping_id
+  FROM cte_co co
+  LEFT JOIN cte_si si
+      ON co.pizza_id = si.pizza_id
+  UNION ALL
+  SELECT 
+      row_num,
+      topping_id
+  FROM cte_ext
+)
+
+SELECT
+	pt.topping_name,
+    COUNT(*) AS total_quantity
+FROM cte_combined AS cte_c
+LEFT JOIN pizza_toppings AS pt
+	ON cte_c.topping_id = pt.topping_id
+WHERE NOT EXISTS (
+	SELECT 'crushEMT'
+  		FROM cte_exc e
+  	WHERE e.row_num = cte_c.row_num AND e.topping_id = cte_c.topping_id
+)
+GROUP BY pt.topping_name
+ORDER BY total_quantity DESC;
+
+-- D. Pricing and Ratings
