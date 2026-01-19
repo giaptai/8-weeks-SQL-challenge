@@ -584,4 +584,146 @@ WHERE NOT EXISTS (
 GROUP BY pt.topping_name
 ORDER BY total_quantity DESC;
 
+-- Thứ tự thực thi chi tiết:
+-- 1. FROM cte_combined AS cte_c
+--    → Lấy tất cả dòng từ cte_combined
+-- 2. LEFT JOIN pizza_toppings AS pt ON ...
+--    → Nối với bảng pizza_toppings để lấy topping_name
+-- 3. WHERE NOT EXISTS (...)
+--    → Với MỖI dòng trong kết quả JOIN:
+--       - Chạy subquery: tìm trong cte_exc có dòng nào 
+--         khớp row_num VÀ topping_id không?
+--       - Nếu TÌM THẤY (EXISTS) → loại dòng đó
+--       - Nếu KHÔNG TÌM THẤY (NOT EXISTS) → giữ dòng đó
+-- 4. GROUP BY pt.topping_name
+--    → Nhóm các dòng còn lại theo tên topping
+-- 5. SELECT pt.topping_name, COUNT(*)
+--    → Chọn cột và đếm số lượng mỗi nhóm
+-- 6. ORDER BY total_quantity DESC
+--    → Sắp xếp theo số lượng giảm dần
+
 -- D. Pricing and Ratings
+
+-- 1. If a Meat Lovers pizza costs $12 and Vegetarian costs $10 and there were no charges for changes 
+-- - how much money has Pizza Runner made so far if there are no delivery fees?
+SELECT 
+	SUM(
+    	CASE
+      		WHEN vw_co.pizza_id = 1 THEN 12
+      		WHEN vw_co.pizza_id = 2 THEN 10
+      	END
+    ) AS revenue
+FROM vw_cleaned_customer_orders AS vw_co
+INNER JOIN vw_cleaned_runner_orders AS vw_ro
+	ON vw_co.order_id = vw_ro.order_id
+WHERE vw_ro.cancellation IS NULL;
+
+-- 2. What if there was an additional $1 charge for any pizza extras?
+--      -Add cheese is $1 extra
+WITH cte_extras AS (
+  SELECT
+  		order_id,
+      	UNNEST(STRING_TO_ARRAY(extras, ', '))::INT AS topping_id
+  FROM vw_cleaned_customer_orders
+)
+, cte_sum_extra AS (
+  SELECT
+    COUNT(cte_ext.topping_id) AS total_extras
+  FROM cte_extras AS cte_ext
+  INNER JOIN vw_cleaned_runner_orders AS vw_ro
+      ON cte_ext.order_id = vw_ro.order_id
+  WHERE vw_ro.cancellation IS NULL
+)
+
+SELECT 
+    SUM(
+        CASE
+            WHEN vw_co.pizza_id = 1 THEN 12
+            WHEN vw_co.pizza_id = 2 THEN 10
+        END
+    ) + (SELECT total_extras FROM cte_sum_extra) AS revenue
+FROM vw_cleaned_customer_orders AS vw_co
+INNER JOIN vw_cleaned_runner_orders AS vw_ro
+    ON vw_co.order_id = vw_ro.order_id
+WHERE vw_ro.cancellation IS NULL;
+
+-- 3. The Pizza Runner team now wants to add an additional ratings system that allows customers to rate their runner, 
+-- how would you design an additional table for this new dataset - generate a schema for this new table 
+-- and insert your own data for ratings for each successful customer order between 1 to 5.
+DROP TABLE IF EXISTS ratings;
+CREATE TABLE ratings (
+    order_id INTEGER,
+    runner_id INTEGER,
+    rating INTEGER CHECK (rating BETWEEN 1 AND 5)
+);
+INSERT INTO ratings (order_id, runner_id, rating) VALUES 
+    (1, 1, 4),
+    (2, 1, 5),
+    (3, 1, 3),
+    (4, 2, 4),
+    (5, 3, 5),
+    (7, 2, 3),
+    (8, 2, 4),
+    (10, 1, 5);
+
+-- 4. Using your newly generated table - can you join all of the information together to form a table 
+-- which has the following information for successful deliveries?
+--  customer_id
+--  order_id
+--  runner_id
+--  rating
+--  order_time
+--  pickup_time
+--  Time between order and pickup
+--  Delivery duration
+--  Average speed
+--  Total number of pizzas
+
+SELECT 
+	vw_co.customer_id,
+    vw_co.order_id,
+    vw_ro.runner_id,
+    r.rating,
+    vw_co.order_time,
+    vw_ro.pickup_time,
+    AGE(vw_ro.pickup_time::TIMESTAMP, vw_co.order_time) AS diff_time,
+    vw_ro.duration,
+    ROUND(AVG(vw_ro.distance / (vw_ro.duration::NUMERIC/60)), 2) AS avg_speed,
+    COUNT(*) AS total_pizza
+FROM vw_cleaned_runner_orders AS vw_ro
+INNER JOIN vw_cleaned_customer_orders AS vw_co
+	ON vw_ro.order_id = vw_co.order_id
+INNER JOIN ratings AS r
+	ON r.order_id = vw_ro.order_id
+WHERE vw_ro.cancellation IS NULL
+GROUP BY vw_co.customer_id, vw_co.order_id, vw_ro.runner_id,
+r.rating, vw_co.order_time, vw_ro.pickup_time,vw_ro.duration;
+
+-- 5. If a Meat Lovers pizza was $12 and Vegetarian $10 fixed prices with no cost for extras 
+-- and each runner is paid $0.30 per kilometre traveled - how much money does Pizza Runner have left over after these deliveries?
+WITH cte_runner_cost AS (
+  SELECT
+      SUM(0.3 * distance) AS runner_cost
+  FROM vw_cleaned_runner_orders
+  WHERE cancellation IS NULL
+)
+, cte_final_cost AS (
+    SELECT
+        SUM(CASE WHEN vw_co.pizza_id = 1 THEN 12 ELSE 10 END) AS revenue
+    FROM vw_cleaned_customer_orders AS vw_co
+    INNER JOIN vw_cleaned_runner_orders AS vw_ro   
+    ON vw_co.order_id = vw_ro.order_id
+    WHERE cancellation IS NULL
+)
+
+SELECT 
+	(SELECT * FROM cte_final_cost)
+    -(SELECT * FROM cte_runner_cost) AS profit;
+
+-- E. Bonus Questions
+-- If Danny wants to expand his range of pizzas - how would this impact the existing data design? 
+-- Write an INSERT statement to demonstrate what would happen if a new Supreme pizza with all 
+-- the toppings was added to the Pizza Runner menu?
+
+INSERT INTO pizza_names (pizza_id, pizza_name) VALUES (3, 'Supreme');
+INSERT INTO pizza_recipes (pizza_id, toppings) VALUES (3, '1,2,3,4,5,6,7,8,9,10,11,12');
